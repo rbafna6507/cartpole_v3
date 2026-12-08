@@ -17,9 +17,11 @@ def library(tmp_path_factory):
 def test_native_controller_matches_independent_firmware_probe(library, tmp_path):
     from cartpole_sdk.control.native_controller import NativeController
     p = ControllerParameters(pw=3, pc1=-5, pc2=-6, rail=.30765, bw=10, bal_pw=4.5)
-    assignments = '\n'.join(f'p.{k}={v:.17g}f;' if '.' in f'{v:.17g}' else f'p.{k}={v:.17g}.0f;'
-                            for k,v in asdict(p).items())
-    source = '#include <iostream>\n#include <iomanip>\n#include "swing_controller.h"\nint main(){swing_control::Parameters p;\n'+assignments+'''
+    # The shared ABI receives float32 parameters at runtime. Feed the independent
+    # probe the same way so its compiler cannot constant-fold a different gains
+    # evaluation. Keep the original absolute tolerance and exact mode checks.
+    parameter_reads = '\n'.join(f'if(!(std::cin>>p.{k}))return 2;' for k in asdict(p))
+    source = '#include <iostream>\n#include <iomanip>\n#include "swing_controller.h"\nint main(){swing_control::Parameters p;\n'+parameter_reads+'''
     auto k=swing_control::gains(p);swing_control::PumpState pump;
     std::cout<<std::setprecision(9)<<k.k1<<" "<<k.k2<<" "<<k.k3<<" "<<k.k4<<"\\n";
     float q,w,x,v,a,dt;int bal;
@@ -36,7 +38,9 @@ def test_native_controller_matches_independent_firmware_probe(library, tmp_path)
     import random
     rng=random.Random(20261026)
     samples += [(rng.uniform(-math.pi,math.pi),rng.uniform(-15,15),rng.uniform(-.25,.25),rng.uniform(-1.5,1.5),rng.uniform(-25,25),rng.choice([.001,.004,.01]),rng.randrange(2)) for _ in range(1000)]
-    rows=subprocess.check_output([str(exe)],input=''.join(' '.join(map(str,s))+'\n' for s in samples),text=True).splitlines()
+    inputs=' '.join(map(str,asdict(p).values()))+'\n'
+    inputs+=''.join(' '.join(map(str,s))+'\n' for s in samples)
+    rows=subprocess.check_output([str(exe)],input=inputs,text=True).splitlines()
     with NativeController(p,library=library) as native:
         assert native.gains == pytest.approx(list(map(float,rows[0].split())),abs=2e-6)
         for sample,line in zip(samples,rows[1:]):
