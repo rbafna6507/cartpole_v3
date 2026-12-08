@@ -133,3 +133,18 @@ def test_sdk_acceleration_wire_is_native_parseable_with_bounded_quantization(
 def test_acceleration_encoding_keeps_nonfinite_and_range_rejections(api, value, monkeypatch):
     with pytest.raises(ValidationError):
         action_wire(value, api, monkeypatch)
+
+
+def test_step_refuses_values_above_prepared_executor_limit_before_transport(monkeypatch):
+    monkeypatch.setattr('cartpole_sdk.rig.client.time.monotonic_ns', lambda: 1_000_000_000)
+    rig=Rig('wire-only');rig._sid=7;rig.session=Session('7','teensy:7')
+    rig._connected=rig._handshake=True;rig._transport=CapturedTransport()
+    rig._direct_acceleration_max=10.
+    rig._accept('V2 S 7 100 100000 12 7 3.14 3.14 0 0 0 0 0 0 0 0 0 0',1_000_000_000)
+    observation=rig.observation()
+    request=ActionRequest('7','teensy:7',1,observation.sequence,observation.available_ns,
+        observation.available_ns+20_000_000,10.320522777403957)
+    with pytest.raises(ValidationError,match='acceleration magnitude'):
+        rig.step(request)
+    assert rig._transport.writes==[]
+    assert rig._sequence==0

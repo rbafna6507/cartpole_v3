@@ -1,6 +1,6 @@
-"""Strict, deterministic JSONL v1 recordings.
+"""Strict, deterministic JSONL recordings; v1 legacy, v2 with policy runtime.
 
-Wire format: {type: session, version: 1, session: <Session fields>}, then
+Wire format: {type: session, version: 1|2, session: <Session fields>}, then
 {type: observation, observation: <Observation fields>}, and exactly one
 {type: footer, count: <number of observations>}. All objects have exact keys.
 The footer detects truncated streams; it is not a cryptographic integrity check.
@@ -13,7 +13,7 @@ import math
 from pathlib import Path
 from typing import Iterable
 
-from .contracts import Observation, Sample, Session, Topology, validate_observation
+from .contracts import ActionLimits, Observation, PolicyRuntime, RailLimits, Sample, Session, Topology, validate_observation
 
 
 def _pairs(pairs):
@@ -64,13 +64,37 @@ def _fields(cls):
 
 
 def _session(obj):
-    data = _object(obj, _fields(Session), 'session').copy()
+    expected = ('session_id', 'clock_id', 'topology')
+    if type(obj) is dict and 'policy_runtime' in obj:
+        expected += ('policy_runtime',)
+    data = _object(obj, expected, 'session').copy()
     topology = _object(data['topology'], _fields(Topology), 'topology').copy()
     if type(topology['joints']) is not list:
         raise ValueError('topology joints must be a JSON array')
     topology['joints'] = tuple(topology['joints'])
     data['topology'] = Topology(**topology)
+    runtime = data.get('policy_runtime')
+    if runtime is not None:
+        expected_runtime = _fields(PolicyRuntime)
+        if type(runtime) is dict and 'rail_limits' not in runtime:
+            expected_runtime = tuple(n for n in expected_runtime if n != 'rail_limits')
+        runtime = _object(runtime, expected_runtime, 'policy runtime').copy()
+        rail = runtime.get('rail_limits')
+        if rail is not None:
+            runtime['rail_limits'] = RailLimits(**_object(rail, _fields(RailLimits), 'rail limits'))
+        limits = runtime.get('action_limits')
+        if limits is not None:
+            runtime['action_limits'] = ActionLimits(**_object(limits, _fields(ActionLimits), 'action limits'))
+        data['policy_runtime'] = PolicyRuntime(**runtime)
     return Session(**data)
+
+
+def session_payload(session: Session) -> dict:
+    """Keep legacy session bytes stable; include versioned runtime when declared."""
+    data = asdict(session)
+    if session.policy_runtime is None:
+        data.pop('policy_runtime', None)
+    return data
 
 
 def _observation(obj):
@@ -100,7 +124,8 @@ def write_recording(path, session: Session, observations: Iterable[Observation])
     line_number = 1
     try:
         with stream:
-            stream.write(canonical_json(dict(type='session', version=1, session=asdict(session))) + '\n')
+            version = 1 if session.policy_runtime is None else 2
+            stream.write(canonical_json(dict(type='session', version=version, session=session_payload(session))) + '\n')
             previous = None
             count = 0
             for observation in observations:
@@ -133,9 +158,11 @@ def read_recording(path) -> tuple[Session, tuple[Observation, ...]]:
                     _object(record, ('type', 'version', 'session'), 'header')
                     if record['type'] != 'session':
                         raise ValueError('first record must be a session header')
-                    if type(record['version']) is not int or record['version'] != 1:
+                    if type(record['version']) is not int or record['version'] not in (1, 2):
                         raise ValueError('unsupported recording version')
                     session = _session(record['session'])
+                    if (record['version'] == 2) != (session.policy_runtime is not None):
+                        raise ValueError('runtime metadata requires recording version 2')
                 elif type(record) is dict and record.get('type') == 'observation':
                     _object(record, ('type', 'observation'), 'record')
                     observation = _observation(record['observation'])

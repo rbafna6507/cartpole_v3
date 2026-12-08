@@ -21,7 +21,7 @@ import torch
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.logger import configure
 
-from cartpole_sdk.policies.neural import NeuralPolicy, validate_actor, MAX_BYTES, RUNTIME_FILES
+from cartpole_sdk.policies.neural import NeuralPolicy, validate_actor, MAX_BYTES, RUNTIME_FILES, LEGACY_RUNTIME_FILES
 from cartpole_sdk.recording import strict_json_loads
 from cartpole_sdk.policies.rig_observation import rig_channels
 from . import transfer_checks
@@ -128,7 +128,7 @@ def load_warm_start(run,parity):
     if len(raw)>MAX_BYTES:raise ValueError('numeric actor exceeds size limit')
     actor=validate_actor(strict_json_loads(raw.decode('utf-8')))
     runtime=actor.get('runtime_sha256')
-    if not isinstance(runtime,dict) or set(runtime)!=set(RUNTIME_FILES):
+    if not isinstance(runtime,dict) or set(runtime) not in (set(RUNTIME_FILES),set(LEGACY_RUNTIME_FILES)):
         raise ValueError('numeric actor lacks inference provenance')
     # Preserve channel/observation validation previously supplied by the loader.
     NeuralPolicy(actor,channels=rig_channels(angle_source='raw'))

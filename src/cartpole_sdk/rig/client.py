@@ -5,6 +5,7 @@ ActionRequest objects through a broker, never this serial transport.
 """
 from collections import deque, OrderedDict
 from dataclasses import asdict, replace
+from .state_payload import state_payload
 import math
 from pathlib import Path
 import queue
@@ -15,13 +16,13 @@ import time
 
 from cartpole_sdk.contracts import (ActionLimits, ActionRequest, Observation, Sample,
                                     Session, ValidationError, validate_action)
-from cartpole_sdk.recording import canonical_json
+from cartpole_sdk.recording import canonical_json, session_payload
 from .protocol import (LineBuffer, ProtocolError, State, UINT32, decode, encode,
                        parse_state, parse_info, parse_parameter, parse_z_status, uint32, unwrap32)
 from .transport import SerialTransport
 from .parameters import (PARAMETER_NAMES, parameter_name, parameter_value, parameter_map,
                          validate_parameters, read_profile, write_profile, float32,
-                         LEGACY_PARAMETER_NAMES, TUNABLE_FIRMWARE, TUNABLE_FIRMWARES, VERTICAL_FIRMWARE, GEOMETRY_PARAMETERS, COUPLED_PARAMETERS)
+                         LEGACY_PARAMETER_NAMES, TUNABLE_FIRMWARE, TUNABLE_FIRMWARES, VERTICAL_FIRMWARE, VERTICAL_FIRMWARES, GEOMETRY_PARAMETERS, COUPLED_PARAMETERS)
 
 class RigError(RuntimeError):
     """Stopped or latched live rig failure; recovery is always explicit."""
@@ -133,7 +134,7 @@ class Rig:
             self._transport = self._factory(self.port)
             self._connected = True
             self._start_logger()
-            self._record('session', session=asdict(self.session), protocol=2)
+            self._record('session', session=session_payload(self.session), protocol=2)
             if self._vision_publisher is not None:
                 try:self._vision_publisher.start()
                 except Exception as exc:self.vision_telemetry_error = str(exc)
@@ -200,7 +201,7 @@ class Rig:
                             if command == 'STOP':
                                 continue
                             raise RigError(f'executor rejected {command}: {response[3]}')
-                        if response[1] == reply and (reply in ('HELLO', 'INFO', 'Z') or response[3] == (command if reply_key is None else reply_key)):
+                        if response[1] == reply and (reply in ('HELLO', 'INFO', 'Z', 'D') or response[3] == (command if reply_key is None else reply_key)):
                             return response
                     if self.error is not None and not allow_error:
                         raise RigError(f'latched rig error: {self.error}')
@@ -301,7 +302,7 @@ class Rig:
             if self._vision_publisher is not None:
                 try:self._vision_publisher.submit(state, None if self._mirror_reference_quarantined else self._info)
                 except Exception as exc:self.vision_telemetry_error = str(exc)
-            self._record('state', state=asdict(state))
+            self._record('state', state=state_payload(state))
             if state.fault:
                 self._latch(RigError(f'executor fault {state.fault}'))
             elif incomplete_return:
@@ -316,6 +317,13 @@ class Rig:
                 self._replies.append(parts)
                 self._condition.notify_all()
             self._record('z_status', status=asdict(status))
+        elif parts[1] == 'D':
+            from .disturbance import parse_disturbance
+            status=parse_disturbance(payload,received_ns)
+            with self._condition:
+                self._disturbance_status=status
+                self._replies.append(parts);self._condition.notify_all()
+            self._record('disturbance',status=asdict(status))
         elif parts[1] == 'INFO':
             info = parse_info(payload, received_ns=received_ns)
             with self._condition:
@@ -560,9 +568,9 @@ class Rig:
                 raise ValidationError(str(exc)) from exc
         self._stopped_healthy()
         firmware = self.get_info().firmware
-        if firmware not in ('executor-v2-cart2', 'executor-v3-encguard', 'executor-v4-rehome', 'executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical'):
+        if firmware not in ('executor-v2-cart2', 'executor-v3-encguard', 'executor-v4-rehome', 'executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical','executor-v8-ma3pwm'):
             raise RigError('update firmware to executor-v2-cart2 or newer before encoder calibration')
-        if offset is not None and firmware not in ('executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical'):
+        if offset is not None and firmware not in ('executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical','executor-v8-ma3pwm'):
             raise RigError('model-corrected hanging requires executor-v5-calmodel or later supported firmware')
         with self._condition:
             self._stopped_healthy()
@@ -632,7 +640,7 @@ class Rig:
         state=self._stopped_healthy()
         if not state.homed:
             raise RigError('REHOME requires an established home; use HOME first')
-        if (self._info or self.get_info()).firmware not in ('executor-v4-rehome','executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical'):
+        if (self._info or self.get_info()).firmware not in ('executor-v4-rehome','executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical','executor-v8-ma3pwm'):
             raise RigError('REHOME requires executor-v4-rehome or later supported firmware')
         self._active=True
         self._return_expected=True
@@ -664,8 +672,8 @@ class Rig:
         if type(duration_s) not in (int,float) or not math.isfinite(duration_s):
             raise ValidationError('duration must be finite')
         milliseconds = math.floor(duration_s*1000)
-        if not 1 <= milliseconds <= 60000:
-            raise ValidationError('duration must be 1ms..60s')
+        if not 1 <= milliseconds <= 90000:
+            raise ValidationError('duration must be 1ms..90s')
         return milliseconds
 
     def _start(self, command, args, duration_s, predicate, *, return_to_center=False):
@@ -708,7 +716,7 @@ class Rig:
                 self.get_info()
         if mode=='auto':
             self._stopped_healthy()
-            return_to_center=(self._info or self.get_info()).firmware in ('executor-v4-rehome','executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical')
+            return_to_center=(self._info or self.get_info()).firmware in ('executor-v4-rehome','executor-v5-calmodel','executor-v6-measuredrail','executor-v7-vertical','executor-v8-ma3pwm')
         if mode=='manual':
             self._stopped_healthy()
             info = self._info or self.get_info()
@@ -727,18 +735,32 @@ class Rig:
                                          if info.firmware in TUNABLE_FIRMWARES else 25.)
         self._start('ARM',(),duration_s,lambda s:s.enabled and s.mode==12)
 
-    def _intent(self, command, value, ttl_ms, mode, bound):
+    def _intent(self, command, value, ttl_ms, mode, bound, *, observed_state=None):
         self._require()
         if type(value) not in (int,float) or not math.isfinite(value) or abs(value)>bound:
             raise ValidationError('intent is nonfinite or exceeds bound')
         if type(ttl_ms) is not int or not 1<=ttl_ms<=50:
             raise ValidationError('TTL must be 1..50 integer milliseconds')
-        state = self.state
-        age = self._fresh(state)
-        if not state.enabled or state.mode !=mode or not state.healthy:
+        latest = self.state
+        age = self._fresh(latest)
+        if not latest.enabled or latest.mode !=mode or not latest.healthy:
             raise RigError('intent requires the matching active healthy mode')
         # Conservative ceil avoids extending an action using a stale board snapshot.
         age_ticks = (age+_NS_TICK-1)//_NS_TICK
+        state = latest
+        if observed_state is not None:
+            if not isinstance(observed_state, State) or observed_state.sid != self._sid:
+                raise ValidationError('intent observation belongs to another session or is invalid')
+            with self._condition:
+                known = self._history.get(observed_state.unwrapped_tick)
+            if known != observed_state or observed_state.unwrapped_tick > latest.unwrapped_tick:
+                raise ValidationError('intent observation is unknown, changed, retired or in the future')
+            if not observed_state.enabled or observed_state.mode != mode or not observed_state.healthy:
+                raise ValidationError('intent observation requires the matching active healthy mode')
+            observed_age = self._fresh(observed_state)
+            age_ticks = max(latest.unwrapped_tick-observed_state.unwrapped_tick+age_ticks,
+                            (observed_age+_NS_TICK-1)//_NS_TICK)
+            state = observed_state
         if age_ticks>20 or age_ticks>=ttl_ms:
             raise ValidationError('observed board tick is too old or lease has expired')
         sequence = self._sequence+1
@@ -749,8 +771,15 @@ class Rig:
         self._sequence = sequence
         return sequence
 
-    def set_acceleration(self, value, ttl_ms=20):
-        return self._intent('A',value,ttl_ms,12,self._direct_acceleration_max)
+    def set_acceleration(self, value, ttl_ms=20, *, observed_state=None):
+        """Send acceleration, optionally anchored to the state used to compute it.
+
+        An explicit snapshot must be an unchanged recent state from this rig.
+        Advancing telemetry never renews that snapshot's action age or TTL.
+        Omitting it retains the direct operator API's latest-state behavior.
+        """
+        return self._intent('A',value,ttl_ms,12,self._direct_acceleration_max,
+                            observed_state=observed_state)
 
     def set_velocity(self, value, ttl_ms=50):
         return self._intent('V',value,ttl_ms,1,self._manual_speed_max)
@@ -773,7 +802,9 @@ class Rig:
             raise ValidationError('unknown or retired observation sequence')
         observation = self._observation(observed)
         now_ns = latest.unwrapped_us*1000+age
-        validate_action(request,observation,self.action_limits,now_ns=now_ns,
+        limits=replace(self.action_limits,max_abs_acceleration=min(
+            self.action_limits.max_abs_acceleration,self._direct_acceleration_max))
+        validate_action(request,observation,limits,now_ns=now_ns,
                         previous_sequence=self._sequence)
         if not 1<=request.sequence<=UINT32:
             raise ValidationError('action sequence must fit nonzero uint32')
@@ -790,8 +821,8 @@ class Rig:
 
     def _vertical_capability(self, *, allow_error=False):
         self._require(allow_error=allow_error)
-        if (self._info or self.get_info()).firmware != VERTICAL_FIRMWARE:
-            raise RigError('vertical commands require executor-v7-vertical')
+        if (self._info or self.get_info()).firmware not in VERTICAL_FIRMWARES:
+            raise RigError('vertical commands require a supported vertical executor')
 
     @staticmethod
     def _z_axis(axis):
@@ -826,6 +857,30 @@ class Rig:
                 raise ValidationError('vertical limit is below a referenced position; move down first')
         self._command('ZLIMIT', f'{maximum:.9g}')
         return self.z_status()
+
+    def disturbance_status(self,wait_s=0.):
+        """Read capability/state telemetry; waiting is permitted only while stopped."""
+        if not 0<=wait_s<=.5:raise ValidationError('invalid disturbance wait')
+        with self._condition:
+            if wait_s and not self.state.enabled:
+                self._condition.wait_for(lambda:getattr(self,'_disturbance_status',None) is not None or self.error is not None,wait_s)
+            return getattr(self,'_disturbance_status',None)
+
+    def z_reference_midpoint(self):
+        """Operator declaration: both physical screws are at their stroke midpoints.
+
+        This performs no homing movement and never infers position from an encoder.
+        Recommission after boot, interrupted vertical motion, or reference loss.
+        """
+        self._stopped_healthy()
+        if self.disturbance_status(wait_s=.25) is None:
+            raise RigError('vertical disturbance firmware is required')
+        self._command('ZREFMID')
+        self._command('ZDINFO',reply='D')
+        status=self._disturbance_status
+        if status.refs!=3 or any(abs(q-status.max_mm/2)>.001 for q in (status.left_mm,status.right_mm)):
+            raise RigError('midpoint reference was not confirmed')
+        return status
 
     def z_reference(self, axis='both'):
         """Operator explicitly asserts selected axes are at the physical bottom."""

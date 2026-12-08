@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cartpole-sdk"
-version = "0.2.0"
+version = "0.2.1"
 description = "Cartpole SDK with source-explicit policies, firmware reference and optional MuJoCo simulation"
 readme = "README.md"
 requires-python = ">=3.11"

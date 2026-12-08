@@ -1,4 +1,5 @@
 """Closed-loop local runner and reproducible output bundle (requires sim extra)."""
+from cartpole_sdk.recording import session_payload
 from dataclasses import asdict, dataclass
 from pathlib import Path
 import shutil
@@ -117,7 +118,7 @@ def write_simulation(path: str | Path, run: SimulationRun) -> None:
         metadata = {'version':1, 'mode':'closed_loop_simulation',
             'model_status':'provisional surrogate; not identified or validated against this rig',
             'config':asdict(run.config), 'sensors':asdict(run.sensors), 'seed':run.seed,
-            'session':asdict(run.session), 'initial_truth':asdict(run.initial_truth),
+            'session':session_payload(run.session), 'initial_truth':asdict(run.initial_truth),
             'policy':run.policy, 'environment':run.environment,
             'model_sha256':hashlib.sha256(run.model_xml.encode()).hexdigest(), 'end_reason':run.end_reason, 'fault_reason':run.fault_reason,
             'steps':len(run.steps),
@@ -128,7 +129,7 @@ def write_simulation(path: str | Path, run: SimulationRun) -> None:
         write_recording(path/'observations.jsonl',run.session,run.observations)
         with (path/'trace.jsonl').open('x', encoding='utf-8') as stream:
             stream.write(canonical_json({'type':'header', 'version':1, 'mode':'closed_loop_simulation',
-                                        'session':asdict(run.session)})+'\n')
+                                        'session':session_payload(run.session)})+'\n')
             for step in run.steps:
                 stream.write(canonical_json({'type':'step', **asdict(step)})+'\n')
             stream.write(canonical_json({'type':'footer','count':len(run.steps),

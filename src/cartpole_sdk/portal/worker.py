@@ -16,7 +16,8 @@ import socket
 import threading
 from urllib.parse import urlsplit
 from cartpole_sdk.contracts import ActionRequest, Channel, Observation, SelectionError, ValidationError, select_channels
-from cartpole_sdk.recording import canonical_json, strict_json_loads
+from cartpole_sdk.recording import canonical_json, strict_json_loads, session_payload
+from .policy_runtime import declare_runtime
 from .queue import Store, QueueError, RigBlocked
 from .run_recording import RunRecorder, MAX_BUNDLE_BYTES
 from .budget import execution_wall_seconds
@@ -358,7 +359,7 @@ def _run_once(queue,worker,rig_id,*,bridge_factory=SimulationBridge,sandbox_fact
     job=queue.claim(worker,rig_id,sensor_source=sensor_source)
     if job is None:return None
     lease=job['lease'];identifier=job['id'];bridge=None
-    status='failed';error=None;authority_failure=None;preflight_failure=None;stopped=True;latencies=[];actions=0;observations=0;diagnostics={};peak_demand=0.;wall_budget=None
+    status='failed';error=None;authority_failure=None;preflight_failure=None;policy_reason=None;stopped=True;latencies=[];actions=0;observations=0;diagnostics={};peak_demand=0.;wall_budget=None
     collection_timing=None
     began=time.monotonic();interrupted=False;recorder=None;run_lease=None;numeric_backend=None;scheduling=None;setup_lease=_SetupLease(queue,identifier,worker,lease,renew_required=job.get('setup_heartbeat_required',True))
     recording_root=recording_root or (queue.root/'recording-spool' if isinstance(queue,Store) else 'runs/portal-recordings')
@@ -381,11 +382,16 @@ def _run_once(queue,worker,rig_id,*,bridge_factory=SimulationBridge,sandbox_fact
             raise WorkerError('worker source selection mismatch')
         wall_budget=execution_wall_seconds(bridge.kind,job['duration'])
         current=bridge.prepare(job['duration'],identifier)
+        policy_timeout = .020 if getattr(bridge, 'native_demo', False) else .010
+        declare_runtime(bridge, max_acceleration=approved_ceiling, action_timeout_s=policy_timeout)
+        runtime=getattr(bridge.session,'policy_runtime',None)
+        if runtime is not None and runtime.action_limits is not None:
+            approved_ceiling=min(approved_ceiling,runtime.action_limits.max_abs_acceleration)
         if isinstance(bridge,HardwareBridge) and bridge.native_demo:
             p=bridge.parameters_snapshot
             if p is None or max(p['amax_s'],p['amax_b'])>approved_ceiling:
                 raise WorkerError('native controller exceeds trusted worker acceleration ceiling')
-        recorder.emit('session',session=asdict(bridge.session))
+        recorder.emit('session',session=session_payload(bridge.session))
         recorder.observation(current)
         recorded_observation=current
         recorder.emit('backend_start',diagnostics=bridge.diagnostics())
@@ -413,7 +419,7 @@ def _run_once(queue,worker,rig_id,*,bridge_factory=SimulationBridge,sandbox_fact
                     recorder.emit('preflight_rejected',**preflight_failure)
                     raise WorkerError('actor preflight rejected') from exc
             isolator=sandbox_factory(Path(spool),artifact_kind=inspection['kind'],sensor_source=sensor_source,
-                    wall_seconds=wall_budget,max_acceleration=approved_ceiling)
+                    wall_seconds=wall_budget,max_acceleration=approved_ceiling,action_timeout=policy_timeout)
             realtime=getattr(isolator,'realtime',False)
             scheduling={'policy':'RR' if realtime else 'OTHER','priority':1 if realtime else 0,
                         'cpu':getattr(isolator,'cpu_affinity',None),'hard_rttime_us':500000 if realtime else None,
@@ -468,6 +474,11 @@ def _run_once(queue,worker,rig_id,*,bridge_factory=SimulationBridge,sandbox_fact
                             raise
                         else:
                             latencies.append(time.monotonic()-action_began)
+                        if value is None and not getattr(bridge,'native_demo',False):
+                            policy_reason=getattr(child,'last_policy_reason',None)
+                            error='policy_abstained'
+                            recorder.emit('policy_abstained',reason=policy_reason,observation_sequence=current.sequence)
+                            raise WorkerError('policy returned no action')
                         if value is not None:
                             if type(value) not in (int,float) or abs(value)>approved_ceiling or not math.isfinite(value):raise SandboxError('policy acceleration exceeds trusted worker ceiling')
                             peak_demand=max(peak_demand,abs(value))
@@ -503,7 +514,8 @@ def _run_once(queue,worker,rig_id,*,bridge_factory=SimulationBridge,sandbox_fact
                         error='hardware_executor_fault';status='failed'
     except KeyboardInterrupt:
         interrupted=True;status='cancelled';error='worker_interrupted'
-    except SandboxError:error='isolated_policy_failure'
+    except SandboxError as exc:
+        error='isolated_policy_failure';policy_reason=str(exc)[:256]
     except QueueError:error='queue_lease_failure'
     except RunAuthorityError as exc:
         error='runtime_authority_failure'
@@ -546,6 +558,9 @@ def _run_once(queue,worker,rig_id,*,bridge_factory=SimulationBridge,sandbox_fact
     if collection_timing is not None:result['collection_timing']=collection_timing.snapshot()
     if authority_failure is not None:result['authority_failure']=authority_failure
     if preflight_failure is not None:result['preflight_failure']=preflight_failure
+    if policy_reason is not None:result['policy_reason']=policy_reason
+    if bridge is not None and getattr(bridge,'session',None) is not None and bridge.session.policy_runtime is not None:
+        result['policy_runtime']=asdict(bridge.session.policy_runtime)
     finish_error=None
     try:
         if run_lease is not None and run_lease.thread.is_alive():raise RunAuthorityError('cannot finish while renewal is pending')

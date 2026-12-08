@@ -17,11 +17,12 @@ from .rig_observation import (SCHEMA as OBSERVATION_SCHEMA, QUANTITIES, encode_r
     select_rig_observation, channel_age_limits)
 
 SCHEMA = 'cartpole-numeric-ppo-actor-v1'
-RUNTIME_FILES = ('contracts.py', 'recording.py', 'policies/rig_observation.py', 'policies/neural.py',
+LEGACY_RUNTIME_FILES = ('contracts.py', 'recording.py', 'policies/rig_observation.py', 'policies/neural.py',
     'control/parameters.py', 'control/motion.py', 'sensing/vision.py', 'sensing/frames.py',
     'sensing/fusion.py', 'sensing/policy_observation.py', 'sensing/stream.py',
     'rig/policy.py', 'rig/neural_runner.py', 'rig/client.py', 'rig/protocol.py',
     'rig/parameters.py', 'rig/transport.py', 'rig/__init__.py')
+RUNTIME_FILES = LEGACY_RUNTIME_FILES + ('rig/state_payload.py', 'rig/disturbance.py')
 MAX_BYTES = 1_000_000
 
 

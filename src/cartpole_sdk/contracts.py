@@ -67,12 +67,15 @@ class Session:
     session_id: str
     clock_id: str
     topology: Topology = Topology()
+    policy_runtime: PolicyRuntime | None = None
 
     def __post_init__(self):
         _name(self.session_id, 'session_id')
         _name(self.clock_id, 'clock_id')
         if not isinstance(self.topology, Topology):
             raise ValidationError('topology must be Topology')
+        if self.policy_runtime is not None and not isinstance(self.policy_runtime, PolicyRuntime):
+            raise ValidationError('policy_runtime must be PolicyRuntime or None')
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +253,82 @@ class ActionLimits:
             raise ValidationError('maximum acceleration and TTL must be positive')
 
 
+@dataclass(frozen=True, slots=True)
+class RailLimits:
+    """Prepared cart bounds in metres in the observation's centered x frame.
+
+    Soft bounds trigger predictive braking; hard bounds trip the executor.
+    Neither is permission to deliberately drive to the physical switch.
+    """
+    soft_min_position_m: float
+    soft_max_position_m: float
+    hard_min_position_m: float
+    hard_max_position_m: float
+    measured_min_position_m: float | None = None
+    measured_max_position_m: float | None = None
+    max_velocity_m_s: float | None = None
+    max_drive_acceleration_m_s2: float | None = None
+    max_brake_acceleration_m_s2: float | None = None
+    max_jerk_m_s3: float | None = None
+
+    def __post_init__(self):
+        for name in ('soft_min_position_m', 'soft_max_position_m',
+                     'hard_min_position_m', 'hard_max_position_m'):
+            _finite(getattr(self, name), name)
+        if not (self.hard_min_position_m <= self.soft_min_position_m <
+                self.soft_max_position_m <= self.hard_max_position_m):
+            raise ValidationError('rail bounds require hard_min <= soft_min < soft_max <= hard_max')
+        for name in ('measured_min_position_m', 'measured_max_position_m'):
+            if getattr(self, name) is not None:
+                _finite(getattr(self, name), name)
+        if ((self.measured_min_position_m is None) != (self.measured_max_position_m is None)):
+            raise ValidationError('both measured rail endpoints must be declared together')
+        if self.measured_min_position_m is not None and not (
+                self.measured_min_position_m <= self.hard_min_position_m and
+                self.hard_max_position_m <= self.measured_max_position_m):
+            raise ValidationError('hard bounds must lie within measured rail endpoints')
+        for name in ('max_velocity_m_s', 'max_drive_acceleration_m_s2',
+                     'max_brake_acceleration_m_s2', 'max_jerk_m_s3'):
+            value = getattr(self, name)
+            if value is not None:
+                _finite(value, name)
+                if value <= 0:
+                    raise ValidationError(name+' must be positive when declared')
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRuntime:
+    """Trusted runner's policy interface; nominal period is not a scheduling promise.
+
+    max_input_gap_ns is the controller's recommended stop threshold, independent
+    of individual sample freshness. Missing fields mean unspecified, never zero.
+    """
+    nominal_period_ns: int
+    max_input_gap_ns: int
+    action_timeout_ns: int | None = None
+    action_limits: ActionLimits | None = None
+    none_action_behavior: str = 'unspecified'
+    version: int = 1
+    rail_limits: RailLimits | None = None
+
+    def __post_init__(self):
+        for name in ('nominal_period_ns', 'max_input_gap_ns'):
+            _integer(getattr(self, name), name)
+        if self.nominal_period_ns == 0 or self.max_input_gap_ns < self.nominal_period_ns:
+            raise ValidationError('positive nominal period and gap >= period required')
+        if self.action_timeout_ns is not None:
+            _integer(self.action_timeout_ns, 'action_timeout_ns')
+            if self.action_timeout_ns == 0:
+                raise ValidationError('action timeout must be positive when declared')
+        if self.action_limits is not None and not isinstance(self.action_limits, ActionLimits):
+            raise ValidationError('action_limits must be ActionLimits or None')
+        if self.rail_limits is not None and not isinstance(self.rail_limits, RailLimits):
+            raise ValidationError('rail_limits must be RailLimits or None')
+        _choice(self.none_action_behavior, ('stop_trial', 'no_request', 'unspecified'), 'None action behavior')
+        if type(self.version) is not int or self.version != 1:
+            raise ValidationError('unsupported policy runtime version')
+
+
 def validate_action(request: ActionRequest, observation: Observation, limits: ActionLimits, *,
                     now_ns: int, previous_sequence: int | None = None) -> None:
     """Validate one request against its observation and a trusted runner's limits."""
@@ -279,5 +358,5 @@ class Policy(Protocol):
         ...
 
     def act(self, observation: Observation) -> Acceleration | None:
-        """Return an intent; None means no request, not a physical stop."""
+        """Return an intent or abstain; session.policy_runtime declares None behavior."""
         ...

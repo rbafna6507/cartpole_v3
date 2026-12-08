@@ -32,3 +32,36 @@ A separate fresh clone of the public repository installed successfully on macOS
 with Python 3.11.7 and `uv sync --locked --extra sim`. Neither check depends on
 the original v2 environment. The production portal was checked after deployment
 and contains the new developer quick-start link.
+
+
+## SDK 0.2.1 timing update — 8 December 2026
+
+- Isolated Python 3.12.14 environment, locked dependencies: 462 tests and 284
+  subtests passed. Coverage includes actual 100 Hz portal cadence, explicitly
+  configured faster inputs, jitter/skips, bad gaps and sequence order, reset IPC,
+  legacy/v2 recording roundtrips, simulation/replay, and native controller code.
+- Both shipped actors were explicitly rebound after verifying the original
+  source checkout. All weights and non-binding fields are unchanged. Independent
+  original/new SDK processes produced exactly identical outputs for 2,000 inputs
+  per actor across hardware and simulation channel mappings.
+- The hardware client, protocol and parameter access now match the production
+  Jetson SDK. The inference binding includes both rail-state helpers (20 files
+  total), so exported actors can target the installed runtime. Source-hash
+  enforcement remains strict. [Migration receipts](runtime-rebind-0.2.1.json).
+- Motor-free Jetson sandbox tests passed 1,000 generated-policy actions per SDK
+  installation, with 10 ms inputs and ±1 ms timing variation. Each then stopped
+  on an excessive gap and delivered its explicit stop reason. All 20 inference
+  hashes matched for both actors against both installations.
+- Those sandbox checks used ordinary scheduling and a 200 ms test response
+  budget. They verify compatibility, not the production 10 ms realtime deadline.
+  The production guards and stopped RR10 qualification remain unchanged.
+- The selected production learned-controller capsule, firmware, controller gains
+  and model weights were unchanged. This update did not move the hardware or
+  establish new physical controller performance. The simulation profile remains
+  the documented October profile, not a new MA3 characterization.
+
+The final update also covers the observed acceleration-contract failure: reset
+metadata and sandbox admission use the lower prepared executor limit, and direct
+`Rig.step` rejects a 10.3205 m/s² request against a 10 m/s² executor before any
+transport write. Rail metadata roundtrips, invalid geometry rejection and legacy
+timing-metadata compatibility are covered.

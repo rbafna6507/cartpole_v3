@@ -1,5 +1,7 @@
 # Cartpole: build a controller, test it, run it on a real pendulum
 
+**SDK 0.2.1:** [portal timing, runtime limits and timestamp-based policies](docs/POLICY_RUNTIME.md).
+
 This repository gives you the Python SDK, a governed MuJoCo/Gym simulation,
 example controllers, learned policies and measured characterization data for a
 remote cart-and-pendulum experiment. Start locally, inspect your results, then

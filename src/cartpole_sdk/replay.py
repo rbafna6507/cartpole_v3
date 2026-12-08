@@ -1,6 +1,7 @@
 """Deterministic open-loop replay; actions never alter subsequent observations."""
 from __future__ import annotations
 
+from cartpole_sdk.recording import session_payload
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
@@ -87,7 +88,7 @@ def write_trace(path: str | Path, session: Session, steps: Iterable[ReplayStep])
     try:
         with stream:
             stream.write(canonical_json({'type': 'replay_trace', 'version': 1,
-                'mode': 'open_loop_replay', 'session': asdict(session)}) + '\n')
+                'mode': 'open_loop_replay', 'session': session_payload(session)}) + '\n')
             previous = None
             previous_action = None
             count = 0

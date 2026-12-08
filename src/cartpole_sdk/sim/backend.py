@@ -82,7 +82,12 @@ class MujocoBackend:
             finite(value, 'state value')
         if abs(values[0]) >= self.config.rail_half_m:
             raise ValidationError('initial cart position must be inside the rail')
-        session = Session(session_id, 'simulation:monotonic')
+        from cartpole_sdk.contracts import PolicyRuntime, RailLimits
+        period = self.config.control_steps * self.config.physics_dt_ns
+        session = Session(session_id, 'simulation:monotonic', policy_runtime=PolicyRuntime(
+            period, 2*period, action_limits=self.action_limits, none_action_behavior='no_request',
+            rail_limits=RailLimits(-self.config.rail_half_m, self.config.rail_half_m,
+                                   -self.config.rail_half_m, self.config.rail_half_m)))
         if self._closed:
             raise RuntimeError('backend is closed')
         mujoco.mj_resetData(self.model, self.data)

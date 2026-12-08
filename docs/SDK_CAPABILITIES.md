@@ -24,8 +24,9 @@ The Teensy firmware owns the onboard high-rate executor and its safety state
 machines. The Python SDK exposes experiments and host policy pathways; a normal
 OS process does not inherit the firmware's real-time scheduling guarantees.
 `physics_policy.py` calls the actual firmware equations through an explicitly
-built native library, but uses source-aware policy cadence: 100 Hz simulation and 250 Hz magnetic-step.
-Both input cadences have synthetic offline tests; physical timing is unqualified.
+built native library, and uses the advertised nominal period plus actual elapsed observation time.
+The portal defaults to 100 Hz; explicitly declared faster inputs are supported.
+Repeated/reversed timestamps, stale channels and excessive gaps still reject; physical timing is unqualified.
 Numerical reuse is not proof of end-to-end hardware equivalence.
 
 The preserved Oct-27 magnetic-only 250 Hz experiment, if referenced in the
@@ -34,8 +35,11 @@ validated by the 100 Hz starter simulations and is not a drop-in replacement.
 
 ## Artifact integrity and provenance
 
-Both policy files and all tracked SDK source were copied without modifications.
-All 18 runtime file hashes in each actor matched the copied source. The actor
+The SDK 0.2.1 runtime update explicitly rebinds the two bundled actors to the new
+SDK, retaining every weight and non-binding field. The original artifacts are
+available in the preceding Git revision. [Migration receipts](runtime-rebind-0.2.1.json)
+record old/new hashes and numerical parity. All 20 runtime hashes (including the rail-state and disturbance helpers) remain enforced
+by the loader; an old actor is never silently accepted against different source. The actor
 model hash is `37a9b9f00245ffb4784e11b4355206b0e49db784740f0e660c517cefe188484f`;
 the associated model is retained in `training/profiles/rl-encoder-20261021/`.
 The packaged profile is `rig-calibrated-20261021-v1`, digest
@@ -62,6 +66,8 @@ single-seed outcomes are in [SDK_QUICKSTART.md](SDK_QUICKSTART.md).
 No firmware flash, rig connection, physical motion or hardware
 acceptance was performed for these checks.
 
-The simple damping starter also accepts the same explicit 100 Hz simulation /
-250 Hz magnetic-step mappings. Offline tests cover repeated-sample rejection,
-late fresh-input rejection, fault latching and per-run reset for both sources.
+The damping and native starters use [runtime timing metadata](POLICY_RUNTIME.md)
+for both source mappings. Offline tests cover 100/250/500 Hz, jitter and skipped
+inputs within the declared gap, repeated/reversed samples, gap rejection, fault
+latching and reset. The 27 October counts above describe the earlier baseline. The 8 December update
+passed 462 tests and 284 subtests; see [validation](VALIDATION.md#sdk-021-timing-update--8-december-2026).

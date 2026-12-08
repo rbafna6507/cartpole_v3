@@ -25,8 +25,9 @@ uv run --locked python examples/controller_starter/submit.py \
 ```
 
 An updated API and configured simulation worker are required for detailed
-collection. Physical runs use `--source magnetic-step`, operator approval and a
-healthy prepared rig. A reservation does not bypass those requirements.
+collection. Physical CLI deployments use `--source magnetic-step` and a healthy prepared rig.
+For the hosted rig, sign in and upload through Experiment during your turn;
+validated uploads enter its queue automatically. A reservation does not bypass those requirements.
 
 `train.py` trains and exports a numeric actor that `run.py --policy actor.json`
 and `submit.py --artifact actor.json` can consume. Use `--help` on each script
@@ -35,3 +36,7 @@ source semantics and limitations: [developer guide](../../docs/SDK_QUICKSTART.md
 
 For the firmware-equation swing/capture/balance example, use `physics_policy.py`
 after the explicit native build in the SDK quickstart.
+
+The portal supplies uploaded Python at 100 Hz (10 ms). Both starter policies
+use `ObservationClock` and runner metadata, never a rate inferred from source.
+Returning `None` stops a portal trial. See [timing and limits](../../docs/POLICY_RUNTIME.md).

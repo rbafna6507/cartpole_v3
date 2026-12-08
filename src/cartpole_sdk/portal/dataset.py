@@ -5,6 +5,7 @@ identical latest-state snapshots; the original telemetry remains available.
 """
 import argparse
 import csv
+from cartpole_sdk.recording import session_payload
 from dataclasses import asdict
 from hashlib import sha256
 import io
@@ -97,7 +98,7 @@ def export_bundle(bundle, output, *, expected_sha256=None, expected_period_ns=10
             recording_error=counters['error'],reward=None,terminated=None,truncated=None,
             physically_applied_action_known=False))
     summary=dict(schema='cartpole-analysis-export-v1',bundle_sha256=digest,
-        session=None if session is None else asdict(session),observations=len(observations),
+        session=None if session is None else session_payload(session),observations=len(observations),
         policy_input_selection=selection,policy_inputs=len(policy_inputs),
         missing_policy_inputs=missing_calls,repeated_or_reordered_calls=repeated_calls,
         policy_replay_complete=bool(selection=='policy_call markers' and not missing_calls and not repeated_calls and not drops and counters['error'] is None),

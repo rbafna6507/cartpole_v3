@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from .observation_payload import observation_payload
-from cartpole_sdk.recording import canonical_json, strict_json_loads
+from cartpole_sdk.recording import canonical_json, strict_json_loads, session_payload
 
 class SandboxError(RuntimeError):pass
 
@@ -141,7 +141,7 @@ class PolicyChannel:
     def reset(self,session):
         if self._reset:raise SandboxError('policy already reset')
         nonce=secrets.token_hex(16)
-        began=time.monotonic();self._send({'type':'reset','session':asdict(session),'nonce':nonce},self.startup_timeout)
+        began=time.monotonic();self._send({'type':'reset','session':session_payload(session),'nonce':nonce},self.startup_timeout)
         reply=self._receive(max(.001,self.startup_timeout-(time.monotonic()-began)))
         if reply!={'type':'reset_ack','nonce':nonce}:self._fail('invalid policy reset acknowledgement');raise self._error
         self._reset=True
@@ -161,11 +161,15 @@ class PolicyChannel:
             # decoding resumes after it. Never accept that late action.
             if time.monotonic()-began>self.action_timeout:
                 self._fail('policy total action deadline exceeded');raise self._error
-            if set(reply)!={'type','sequence','acceleration'} or reply['type']!='action' or type(reply['sequence']) is not int or reply['sequence']!=self._sequence:
+            if set(reply) not in ({'type','sequence','acceleration'},{'type','sequence','acceleration','reason'}) or reply['type']!='action' or type(reply['sequence']) is not int or reply['sequence']!=self._sequence:
                 self._fail('invalid policy action envelope');raise self._error
             value=reply['acceleration']
+            reason=reply.get('reason')
+            if 'reason' in reply and (value is not None or type(reason) is not str or not 1<=len(reason)<=256 or not reason.isprintable()):
+                self._fail('invalid policy stop reason');raise self._error
+            self.last_policy_reason=reason
             if value is not None and (type(value) not in (int,float) or abs(value)>self.max_acceleration or not math.isfinite(value)):
-                self._fail('policy acceleration exceeds bound or is nonfinite');raise self._error
+                self._fail(f'policy acceleration must be finite and within ±{self.max_acceleration:g} m/s^2');raise self._error
             timing['stage']='validated'
             return value
         finally:

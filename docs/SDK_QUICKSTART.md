@@ -23,7 +23,7 @@ uv run --locked --extra sim python examples/controller_starter/run.py simulate -
 uv run --locked python examples/controller_starter/run.py replay --recording runs/starter-sim-001/observations.jsonl --output runs/starter-replay-001.jsonl
 ```
 
-The suite passed 423 tests and 284 subtests. Simulation produced 500 observations;
+The 8 December SDK 0.2.1 suite passed 462 tests and 284 subtests. Simulation produced 500 observations;
 replay consumed all 500. Choose a new output directory for subsequent simulations.
 The starter `policy.py` damps cart velocity; it does not swing up or balance.
 Replay evaluates actions against fixed recorded observations; it cannot show how
@@ -69,9 +69,10 @@ inputs and `trace.jsonl` records requested actions and executor diagnostics.
 ## Extend a controller
 
 Implement `create_policy()` returning an object with `reset(session)` and
-`act(observation)`. Return `Acceleration` in m/s² or `None` to abstain. Use
-`ObservationAdapter` to select explicitly declared sources and retain validity,
-age, frame and cadence checks. Clear state on every reset. Test in simulation,
+`act(observation)`. Return `Acceleration` in m/s². In the hosted portal, returning
+`None` stops the trial; it does not skip one update or hold the last action. Use
+`ObservationAdapter` for source, validity, age and frame checks, and
+`ObservationClock` for elapsed time, ordering and maximum-gap checks. Clear state on every reset. Test in simulation,
 then replay recorded inputs. Do not relabel vision as encoder measurements.
 
 ## Short training and export smoke
@@ -110,12 +111,18 @@ uv run --locked python examples/controller_starter/submit.py --artifact examples
 ```
 
 The worker must have the matching SDK and an explicitly built native library.
-Both starter controller files select 100 Hz for simulation and 250 Hz for magnetic-step
-inputs, with source-specific timing guards; synthetic offline tests cover both.
+The portal worker defaults to **100 Hz / 10 ms** for uploaded controllers.
+A source name such as `magnetic-step` does not specify a rate. Both starters
+read `session.policy_runtime` through `ObservationClock`, use actual timestamp
+differences, and support explicitly declared 100/250/500 Hz input without
+assuming exact sample spacing. Legacy sessions default to 100 Hz.
+See [the policy runtime contract](POLICY_RUNTIME.md) for limits and examples.
 For a prepared physical worker, change `--source` to `magnetic-step` and use a new
-key. Physical operation still needs the deployment's approval and safety workflow;
+key. The hosted rig accepts validated uploads automatically during the signed-in
+owner's control turn; custom deployments may require operator approval.
+Physical operation always needs the deployment's readiness and safety workflow;
 this starter does not validate real-time deadlines or physical transfer. The
-simple damping `policy.py` uses the same source-aware cadence guards without a
+simple damping `policy.py` uses the same metadata/timestamp checks without a
 native build requirement; it remains a damping example, not a balancing controller.
 Training and portal operations do not grant hardware acceptance.
 

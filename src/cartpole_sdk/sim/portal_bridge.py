@@ -19,7 +19,7 @@ class ProfileSimulationBridge:
         self.env = make_profile_env(self.profile_id, seconds=math.ceil(duration * 100) / 100)
         try:
             self.env.reset(seed=self.seed)
-            self.session = Session(identifier, self.env.session.clock_id, self.env.session.topology)
+            self.session = replace(self.env.session, session_id=identifier)
             self.channels = self.env.channels
             self.config = asdict(self.env.config)
             self.steps, self.max_steps = 0, math.ceil(duration * 100)

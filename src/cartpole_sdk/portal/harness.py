@@ -98,7 +98,14 @@ def main():
         value=None if intent is None else intent.acceleration_m_s2
         if value is not None and (type(value) not in (int,float) or not math.isfinite(value)):raise ValueError('nonfinite policy output')
         previous=message['sequence']
-        emit({'type':'action','sequence':previous,'acceleration':value})
+        reply={'type':'action','sequence':previous,'acceleration':value}
+        if value is None:
+            try: reason=getattr(policy,'fault_reason',None)
+            except Exception: reason=None
+            if type(reason) is str and reason:
+                clean=''.join(c for c in reason if c.isprintable())[:256]
+                if clean: reply['reason']=clean
+        emit(reply)
 
 if __name__=='__main__':
     try:main()

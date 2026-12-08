@@ -131,11 +131,19 @@ class ExecutorInfo:
     # Time since the value changed, not proof of a fresh sensor transaction.
     encoder_raw_age_us: int | None = None
     encoder_recoveries: int | None = None
+    encoder_type: str = 'as5600-i2c'
+    encoder_acquisition_age_us: int | None = None
+    pwm_high_cycles: int | None = None
+    pwm_period_cycles: int | None = None
+    encoder_sequence: int | None = None
+    pwm_rejected_cycles: int | None = None
+    pwm_max_isr_cycles: int | None = None
+    encoder_clock_hz: int | None = None
 
 
 def parse_info(payload: str, *, received_ns: int) -> ExecutorInfo:
     parts = payload.split(' ')
-    field_counts = {'executor-v1': 11, 'executor-v2-cart2': 11, 'executor-v3-encguard': 17, 'executor-v4-rehome': 17, 'executor-v5-calmodel': 17, 'executor-v6-measuredrail': 17, 'executor-v7-vertical': 17}
+    field_counts = {'executor-v1': 11, 'executor-v2-cart2': 11, 'executor-v3-encguard': 17, 'executor-v4-rehome': 17, 'executor-v5-calmodel': 17, 'executor-v6-measuredrail': 17, 'executor-v7-vertical': 17, 'executor-v8-ma3pwm': 21}
     if len(parts) < 4 or parts[:2] != ['V2', 'INFO'] or len(parts) != field_counts.get(parts[3]):
         raise ProtocolError('invalid diagnostic identity or field count')
     sid = uint32(parts[2])
@@ -145,11 +153,20 @@ def parse_info(payload: str, *, received_ns: int) -> ExecutorInfo:
     if not re.fullmatch(r'[+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', parts[10]):
         raise ProtocolError('invalid diagnostic rail value')
     rail = float(parts[10])
-    if not math.isfinite(rail) or not 0 < rail <= (.375 if parts[3] in ('executor-v6-measuredrail', 'executor-v7-vertical') else .26):
+    if not math.isfinite(rail) or not 0 < rail <= (.375 if parts[3] in ('executor-v6-measuredrail', 'executor-v7-vertical','executor-v8-ma3pwm') else .26):
         raise ProtocolError('invalid diagnostic rail bound')
     base = (sid, parts[3], reference, bool(saved), status, errors, epoch, span, rail, received_ns)
     if len(parts) == 11:
         return ExecutorInfo(*base)
+    if parts[3]=='executor-v8-ma3pwm':
+        raw,age,high,period,sequence,rejected,max_isr,bits,pin,clock=map(uint32,parts[11:21])
+        if raw>4095 or bits!=12 or pin!=16 or clock!=600000000 or status or errors:
+            raise ProtocolError('invalid MA3 identity or raw range')
+        if sequence and not (2190000<=period<=2790000 and 0<high<period):
+            raise ProtocolError('invalid MA3 cycle timing')
+        return ExecutorInfo(*base,encoder_raw=raw,encoder_type='ma3-pwm',encoder_acquisition_age_us=age,
+            pwm_high_cycles=high,pwm_period_cycles=period,encoder_sequence=sequence,
+            pwm_rejected_cycles=rejected,pwm_max_isr_cycles=max_isr,encoder_clock_hz=clock)
     boot_conf, conf = (-1 if token == '-1' else uint32(token) for token in parts[11:13])
     valid, raw, raw_age, recoveries = map(uint32, parts[13:17])
     if boot_conf > 65535 or conf > 65535 or valid > 1 or raw > 4095:
@@ -225,7 +242,7 @@ def parse_z_status(payload: str, *, received_ns: int) -> ZStatus:
         raise ProtocolError('invalid vertical status field count')
     sid, phase, refs = map(uint32, parts[2:5])
     bottom = uint32(parts[7])
-    if not sid or phase > 4 or refs > 3 or bottom > 3:
+    if not sid or phase > 7 or refs > 3 or bottom > 3:
         raise ProtocolError('invalid vertical status range')
     if not all(re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', t) for t in parts[5:7]):
         raise ProtocolError('invalid vertical position grammar')

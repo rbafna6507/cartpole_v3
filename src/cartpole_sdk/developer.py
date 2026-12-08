@@ -7,6 +7,45 @@ from .contracts import ValidationError, validate_observation
 from .policies.rig_observation import observation_contract, rig_channels, simulation_channels, select_rig_observation
 
 
+class ObservationClock:
+    """Use runner metadata and actual elapsed timestamps, independent of source.
+
+    Legacy sessions default to the portal's 100 Hz nominal period and a 20 ms
+    maximum gap. Known legacy deployments can explicitly override those defaults.
+    Source/provenance and per-sample freshness still require ObservationAdapter.
+    """
+    def __init__(self, *, fallback_period_ns=10_000_000, fallback_max_gap_ns=20_000_000):
+        from .contracts import PolicyRuntime
+        self.fallback = PolicyRuntime(fallback_period_ns, fallback_max_gap_ns)
+        self.session = None
+        self.previous = None
+        self.runtime = self.fallback
+
+    def reset(self, session):
+        self.session = session
+        self.runtime = session.policy_runtime or self.fallback
+        self.previous = None
+
+    @property
+    def nominal_period_ns(self):
+        return self.runtime.nominal_period_ns
+
+    def advance(self, observation):
+        if self.session is None:
+            raise ValidationError('reset(Session) before timing observations')
+        validate_observation(self.session, observation)
+        elapsed = self.nominal_period_ns
+        if self.previous is not None:
+            sequence, timestamp = self.previous
+            elapsed = observation.available_ns - timestamp
+            if observation.sequence <= sequence or elapsed <= 0:
+                raise ValidationError('observation sequence and timestamp must increase')
+            if elapsed > self.runtime.max_input_gap_ns:
+                raise ValidationError('observation gap exceeds runtime limit')
+        self.previous = observation.sequence, observation.available_ns
+        return elapsed / 1e9
+
+
 class ObservationAdapter:
     def __init__(self, *, angle_source='filtered', sources=('simulation', 'magnetic-step')):
         self.contract = observation_contract(angle_source=angle_source)
